@@ -30,7 +30,7 @@ If a change no longer applies or the build fails, nothing is published and an is
 
 ## Signing
 
-Azure Artifact Signing, with GitHub's OIDC token and no stored secret. It needs these repository variables: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, `SIGNING_PROFILE`. The federated credential's subject is `repo:SMART-NPV/support-client:environment:signing`, and its role is `Artifact Signing Certificate Profile Signer`.
+Azure Artifact Signing, with GitHub's OIDC token and no stored secret. It needs these repository variables: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, `SIGNING_PROFILE`. The federated credential's subject is `repo:SMART-NPV@25505925/support-client@1519325711:environment:signing` (GitHub puts the numeric ids in it, so a new repository with the same name can't sign), and its role is `Artifact Signing Certificate Profile Signer`.
 
 Without them the workflow still builds, but publishes nothing.
 
