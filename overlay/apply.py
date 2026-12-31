@@ -66,6 +66,20 @@ def embed_config(tree: Path, config: bytes) -> None:
     )
 
 
+def lock_server(tree: Path) -> None:
+    """RustDesk takes the server and key from the .exe's name, ahead of locked settings. A
+    renamed copy of our signed client would then connect to someone else's server."""
+    signature = "pub fn get_license_from_exe_name() -> ResultType<CustomServer> {\n"
+    replace_once(
+        tree / "src/platform/windows.rs",
+        signature,
+        signature + '    bail!("the server is compiled in");\n'
+        "}\n\n"
+        "#[allow(dead_code)]\n"
+        "fn license_from_exe_name() -> ResultType<CustomServer> {\n",
+    )
+
+
 def brand(tree: Path, name: str) -> None:
     # icon.png is a file upstream looks for and doesn't ship. The .ico files are its own.
     shutil.copy(ROOT / "branding/icon.png", tree / "flutter/assets/icon.png")
@@ -99,6 +113,7 @@ def main() -> None:
 
     config = client_config(args.test_build)
     embed_config(args.tree, config)
+    lock_server(args.tree)
     brand(args.tree, json.loads(config)["app-name"])
     # The build needs these after the overlay checkout is gone, and the published source
     # should contain them.

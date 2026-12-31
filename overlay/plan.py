@@ -42,7 +42,11 @@ def newest(releases: list, min_age_days: int) -> str:
 
 def main() -> None:
     releases = json.loads(gh("api", "repos/rustdesk/rustdesk/releases?per_page=50"))
-    upstream = os.environ["REQUESTED"] or newest(releases, MIN_AGE_DAYS)
+    released = [r["tag_name"] for r in json.loads(gh("api", "repos/{owner}/{repo}/releases?per_page=100"))]
+    # Never older than what customers already get: a version released by hand, before its 7
+    # days, stays.
+    current = [tag.split("-")[0] for tag in released]
+    upstream = os.environ["REQUESTED"] or max([newest(releases, MIN_AGE_DAYS), *current], key=number)
     if not STABLE.fullmatch(upstream):
         raise SystemExit(f"not a version: {upstream!r}")
 
@@ -54,7 +58,6 @@ def main() -> None:
     digest = subprocess.run(["git", "hash-object", "--stdin"], input=ours, check=True, capture_output=True, text=True).stdout
     tag = f"{upstream}-{digest[:8]}"
 
-    released = [r["tag_name"] for r in json.loads(gh("api", "repos/{owner}/{repo}/releases?per_page=100"))]
     can_release = Path("config/server.pub").exists() and bool(os.environ["SIGNING"])
     event = os.environ["EVENT"]
     # The nightly run builds only what it can release. A push or a manual run builds anyway,

@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       upstream: ${{ steps.plan.outputs.upstream }}
+      newest: ${{ steps.plan.outputs.newest }}
       tag: ${{ steps.plan.outputs.tag }}
       build: ${{ steps.plan.outputs.build }}
       release: ${{ steps.plan.outputs.release }}
@@ -44,13 +45,33 @@ jobs:
           SIGNING: ${{ vars.SIGNING_ACCOUNT }}
         run: python3 overlay/plan.py | tee -a "$GITHUB_OUTPUT"
 
-      # A day after RustDesk's release, not a week: time to fix a change that no longer applies.
-      - name: Check that our changes apply to the newest version too
-        env:
-          VERSION: ${{ steps.plan.outputs.newest }}
+  # A day after RustDesk's release, not a week: time to fix a change that no longer applies.
+  # Nothing waits for it, so it doesn't hold back the version that is due now.
+  early-check:
+    needs: plan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - env:
+          VERSION: ${{ needs.plan.outputs.newest }}
         run: |
           git clone -q --depth 1 --branch "$VERSION" https://github.com/rustdesk/rustdesk "$RUNNER_TEMP/newest"
           python3 overlay/apply.py --test-build "$RUNNER_TEMP/newest"
+
+  # GitHub turns off the schedule of a public repository after 60 quiet days, and nothing is
+  # committed here. Enabling the workflow again starts the count over.
+  keep-schedule:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/enable"
 
   # One source archive that every later job builds from, and that the release carries.
   source:
@@ -158,6 +179,9 @@ jobs:
           channel: stable
           flutter-version: ${{ steps.versions.outputs.FLUTTER_VERSION }}
           architecture: x64
+
+      # Upstream's next step has the path of an older flutter-action, one folder up.
+      - run: New-Item -ItemType Junction -Path "$env:FLUTTER_ROOT\..\bin" -Target "$env:FLUTTER_ROOT\bin"
 
       - run: python3 .support/upstream.py run flutter-build.yml "Replace engine with rustdesk custom flutter engine"
       - run: python3 .support/upstream.py run flutter-build.yml "Patch flutter"
@@ -284,7 +308,7 @@ jobs:
 
   # Nobody watches a nightly run. One open issue, so a broken week isn't seven of them.
   report:
-    needs: [plan, source, bridge, build, sign-files, pack, sign-client, publish]
+    needs: [plan, early-check, keep-schedule, source, bridge, build, sign-files, pack, sign-client, publish]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     permissions:
