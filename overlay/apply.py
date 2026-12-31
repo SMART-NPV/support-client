@@ -99,6 +99,7 @@ def main() -> None:
     # The build needs these after the overlay checkout is gone, and the published source
     # should contain them.
     shutil.copytree(ROOT / "overlay", args.tree / ".support", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(ROOT / "config/server-key.sha256", args.tree / ".support")
 
 
 if __name__ == "__main__":

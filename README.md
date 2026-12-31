@@ -31,7 +31,7 @@ If a change no longer applies or the build fails, nothing is published and an is
 
 Whoever has it can use our server's relay, so it isn't in this repository, in the published source or in a readable build artifact:
 
-- `SERVER_KEY` (repository secret): `id_ed25519.pub` from the server.
+- `SERVER_KEY` (repository secret): `id_ed25519.pub` from the server. To replace it, change `config/server-key.sha256` as well (`printf %s "$KEY" | sha256sum`): that is what makes it a new release.
 - `ARTIFACT_PASSWORD` (repository secret): any long random value. It encrypts the built files between the jobs, since anyone can download a public repository's artifacts.
 
 It is not a real secret: every customer's copy contains it.
