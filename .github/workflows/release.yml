@@ -116,18 +116,18 @@ jobs:
 
       - run: python3 .support/upstream.py run bridge.yml "Install prerequisites"
 
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: ${{ steps.versions.outputs.RUST_VERSION }}
-          components: rustfmt
+      # The tools come from their makers, not through other people's actions.
+      - env:
+          RUST: ${{ steps.versions.outputs.RUST_VERSION }}
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component rustfmt
+          rustup default "$RUST"
 
-      - id: flutter
-        run: python3 .support/upstream.py matrix bridge.yml flutter-version >> "$GITHUB_OUTPUT"
-
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
-        with:
-          channel: stable
-          flutter-version: ${{ steps.flutter.outputs.flutter-version }}
+      - run: |
+          eval "$(python3 .support/upstream.py matrix bridge.yml flutter-version | tr - _)"
+          git clone -q --depth 1 --branch "$flutter_version" https://github.com/flutter/flutter "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
 
       - run: python3 .support/upstream.py run bridge.yml "Install flutter rust bridge deps"
       - run: python3 .support/upstream.py run bridge.yml "Run flutter rust bridge"
@@ -170,34 +170,51 @@ jobs:
         shell: bash
         run: python3 .support/upstream.py env flutter-build.yml LLVM_VERSION FLUTTER_VERSION SCITER_RUST_VERSION VCPKG_COMMIT_ID | tr -d '\r' | tee -a "$GITHUB_OUTPUT"
 
-      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
-        with:
-          version: ${{ steps.versions.outputs.LLVM_VERSION }}
+      # The tools come from their makers, not through other people's actions.
+      - name: Install LLVM
+        env:
+          LLVM: ${{ steps.versions.outputs.LLVM_VERSION }}
+        run: |
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP\llvm.exe" "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM/LLVM-$env:LLVM-win64.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          7z x -y -bd "-o$env:RUNNER_TEMP\llvm" "$env:RUNNER_TEMP\llvm.exe" | Out-Null
+          if ($LASTEXITCODE) { exit 1 }
+          "$env:RUNNER_TEMP\llvm\bin" >> $env:GITHUB_PATH
+          "LIBCLANG_PATH=$env:RUNNER_TEMP\llvm\bin" >> $env:GITHUB_ENV
 
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
-        with:
-          channel: stable
-          flutter-version: ${{ steps.versions.outputs.FLUTTER_VERSION }}
-          architecture: x64
-
-      # Upstream's next step has the path of an older flutter-action, one folder up.
-      - run: New-Item -ItemType Junction -Path "$env:FLUTTER_ROOT\..\bin" -Target "$env:FLUTTER_ROOT\bin"
+      # Into the folder that upstream's next step expects.
+      - name: Install Flutter
+        env:
+          FLUTTER: ${{ steps.versions.outputs.FLUTTER_VERSION }}
+        run: |
+          $root = "C:\hostedtoolcache\windows\flutter\stable-$env:FLUTTER-x64"
+          git clone -q --depth 1 --branch $env:FLUTTER https://github.com/flutter/flutter $root
+          if ($LASTEXITCODE) { exit 1 }
+          "$root\bin" >> $env:GITHUB_PATH
+          & "$root\bin\flutter.bat" --version
 
       - run: python3 .support/upstream.py run flutter-build.yml "Replace engine with rustdesk custom flutter engine"
       - run: python3 .support/upstream.py run flutter-build.yml "Patch flutter"
       - run: python3 .support/upstream.py run flutter-build.yml "Get Flutter packages (lockfile enforced)"
 
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: ${{ steps.versions.outputs.SCITER_RUST_VERSION }}
-          targets: x86_64-pc-windows-msvc
-          components: rustfmt
+      - name: Install Rust
+        env:
+          RUST: ${{ steps.versions.outputs.SCITER_RUST_VERSION }}
+        run: |
+          rustup toolchain install $env:RUST --profile minimal --component rustfmt --target x86_64-pc-windows-msvc
+          rustup default $env:RUST
 
-      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
-        with:
-          vcpkgDirectory: C:\vcpkg
-          vcpkgGitCommitId: ${{ steps.versions.outputs.VCPKG_COMMIT_ID }}
-          doNotCache: true
+      # The whole history: vcpkg looks up the pinned versions of the ports in it.
+      - name: Install vcpkg
+        env:
+          COMMIT: ${{ steps.versions.outputs.VCPKG_COMMIT_ID }}
+        run: |
+          $root = "$env:RUNNER_TEMP\vcpkg"
+          git clone -q https://github.com/microsoft/vcpkg $root
+          git -C $root checkout -q $env:COMMIT
+          if ($LASTEXITCODE) { exit 1 }
+          & "$root\bootstrap-vcpkg.bat" -disableMetrics
+          "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
 
       - run: python3 .support/upstream.py run flutter-build.yml "Install vcpkg dependencies"
       - run: python3 .support/upstream.py run flutter-build.yml "Build rustdesk"
@@ -252,9 +269,11 @@ jobs:
           name: files-signed
           path: rustdesk
 
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: ${{ steps.versions.outputs.SCITER_RUST_VERSION }}
+      - env:
+          RUST: ${{ steps.versions.outputs.SCITER_RUST_VERSION }}
+        run: |
+          rustup toolchain install $env:RUST --profile minimal
+          rustup default $env:RUST
 
       - shell: bash
         run: |

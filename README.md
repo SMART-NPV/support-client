@@ -24,7 +24,7 @@ If a change no longer applies or the build fails, nothing is published and an is
 | Where | What |
 |---|---|
 | `config/client.json` | The server and the locked settings. The names are [RustDesk's](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/) |
-| `config/server.pub` | The server's public key. Until it exists, only test builds are made |
+| `config/server.pub` | The server's public key |
 | `branding/` | The icon |
 | `overlay/apply.py` | Applies all of it to RustDesk's source, and turns off taking a server from the file's name |
 
