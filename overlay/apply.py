@@ -6,15 +6,12 @@ When upstream moves that text, this fails and nothing is built, so a release nev
 with a change missing.
 """
 import argparse
-import base64
 import json
 import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE_URL = "https://github.com/SMART-NPV/support-client"
-# For test builds before the server exists. Such a client can't connect anywhere.
-TEST_KEY = base64.b64encode(bytes(32)).decode()
 
 
 def replace_once(path: Path, old: str, new: str) -> None:
@@ -25,25 +22,11 @@ def replace_once(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new), encoding="utf-8", newline="")
 
 
-def client_config(test_build: bool) -> bytes:
-    config = json.loads((ROOT / "config/client.json").read_text(encoding="utf-8"))
-    key_file = ROOT / "config/server.pub"
-    if key_file.exists():
-        key = key_file.read_text().strip()
-    elif test_build:
-        key = TEST_KEY
-    else:
-        raise SystemExit("config/server.pub is missing: the server's id_ed25519.pub")
-    if len(base64.b64decode(key, validate=True)) != 32:
-        raise SystemExit("config/server.pub is not an ed25519 public key")
-    config["override-settings"]["key"] = key
-    return json.dumps(config, indent=2).encode()
-
-
-def embed_config(tree: Path, config: bytes) -> None:
+def embed_config(tree: Path) -> None:
     """RustDesk reads its branding and locked settings from custom.txt, signed with
-    RustDesk's own key. Ours are compiled in instead, and custom.txt is not read."""
-    (tree / "src/support_client.json").write_bytes(config)
+    RustDesk's own key. Ours are compiled in instead, and custom.txt is not read. The
+    server's key isn't in them yet: set_key.py puts it in, in the build only."""
+    shutil.copy(ROOT / "config/client.json", tree / "src/support_client.json")
     common = tree / "src/common.rs"
     replace_once(
         common,
@@ -108,13 +91,11 @@ def brand(tree: Path, name: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tree", type=Path, help="upstream source, submodules included")
-    parser.add_argument("--test-build", action="store_true", help="allow a missing config/server.pub")
     args = parser.parse_args()
 
-    config = client_config(args.test_build)
-    embed_config(args.tree, config)
+    embed_config(args.tree)
     lock_server(args.tree)
-    brand(args.tree, json.loads(config)["app-name"])
+    brand(args.tree, json.loads((ROOT / "config/client.json").read_text(encoding="utf-8"))["app-name"])
     # The build needs these after the overlay checkout is gone, and the published source
     # should contain them.
     shutil.copytree(ROOT / "overlay", args.tree / ".support", ignore=shutil.ignore_patterns("__pycache__"))

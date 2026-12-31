@@ -7,6 +7,7 @@
   "disable-ab": "Y",
   "override-settings": {
     "custom-rendezvous-server": "rustdesk.snpv.co.il",
+    "key": "@SERVER_KEY@",
     "approve-mode": "click",
     "direct-server": "N",
     "enable-lan-discovery": "N",

@@ -10,10 +10,9 @@ There is no fork to merge. `Release` runs every night:
 
 1. Finds the newest RustDesk release that has been out for 7 days.
 2. Applies our changes to it (`overlay/apply.py`) and builds it, with the tool versions and the build steps from RustDesk's own workflow (`overlay/upstream.py`).
-3. Signs it and publishes it as this repository's latest release, with its full source.
+3. Signs it and puts it in SmartNPV's S3 bucket. Its full source becomes this repository's latest release.
 
-The program isn't installed, so a customer gets the latest version by downloading it:
-`https://github.com/SMART-NPV/support-client/releases/latest/download/SmartNPV-Support.exe`
+The program isn't installed. Customers download it for each session, from a link that SmartNPV's support sends, so they always run the latest version.
 
 If a change no longer applies or the build fails, nothing is published and an issue is opened. The same run also checks our changes against the newest RustDesk release, so there is usually a week to fix them.
 
@@ -24,15 +23,28 @@ If a change no longer applies or the build fails, nothing is published and an is
 | Where | What |
 |---|---|
 | `config/client.json` | The server and the locked settings. The names are [RustDesk's](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/) |
-| `config/server.pub` | The server's public key |
+| `overlay/set_key.py` | Puts the server's key in, during the build only |
 | `branding/` | The icon |
 | `overlay/apply.py` | Applies all of it to RustDesk's source, and turns off taking a server from the file's name |
+
+## The server's key
+
+Whoever has it can use our server's relay, so it isn't in this repository, in the published source or in a readable build artifact:
+
+- `SERVER_KEY` (repository secret): `id_ed25519.pub` from the server.
+- `ARTIFACT_PASSWORD` (repository secret): any long random value. It encrypts the built files between the jobs, since anyone can download a public repository's artifacts.
+
+It is not a real secret: every customer's copy contains it.
+
+## Publishing
+
+The `publish` environment uploads to S3 with GitHub's OIDC token. It needs the repository variables `PUBLISH_ROLE_ARN` and `PUBLISH_BUCKET`.
 
 ## Signing
 
 Azure Artifact Signing, with GitHub's OIDC token and no stored secret. It needs these repository variables: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT`, `SIGNING_PROFILE`. The federated credential's subject is `repo:SMART-NPV@25505925/support-client@1519325711:environment:signing` (GitHub puts the numeric ids in it, so a new repository with the same name can't sign), and its role is `Artifact Signing Certificate Profile Signer`.
 
-Without them the workflow still builds, but publishes nothing.
+Without the signing or the publishing variables the workflow still builds, but publishes nothing.
 
 ## License
 

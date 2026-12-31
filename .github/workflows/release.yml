@@ -43,6 +43,7 @@ jobs:
           REQUESTED: ${{ inputs.version }}
           EVENT: ${{ github.event_name }}
           SIGNING: ${{ vars.SIGNING_ACCOUNT }}
+          PUBLISHING: ${{ vars.PUBLISH_ROLE_ARN }}
         run: python3 overlay/plan.py | tee -a "$GITHUB_OUTPUT"
 
   # A day after RustDesk's release, not a week: time to fix a change that no longer applies.
@@ -59,7 +60,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.newest }}
         run: |
           git clone -q --depth 1 --branch "$VERSION" https://github.com/rustdesk/rustdesk "$RUNNER_TEMP/newest"
-          python3 overlay/apply.py --test-build "$RUNNER_TEMP/newest"
+          python3 overlay/apply.py "$RUNNER_TEMP/newest"
 
   # GitHub turns off the schedule of a public repository after 60 quiet days, and nothing is
   # committed here. Enabling the workflow again starts the count over.
@@ -73,7 +74,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/enable"
 
-  # One source archive that every later job builds from, and that the release carries.
+  # One source archive that every later job builds from, and that the release carries. The
+  # server's key isn't in it.
   source:
     needs: plan
     if: needs.plan.outputs.build == 'true'
@@ -85,12 +87,11 @@ jobs:
 
       - env:
           VERSION: ${{ needs.plan.outputs.upstream }}
-          TEST_BUILD: ${{ needs.plan.outputs.release != 'true' && '--test-build' || '' }}
         run: |
           tree="$RUNNER_TEMP/support-client"
           git clone -q --depth 1 --branch "$VERSION" --recurse-submodules --shallow-submodules https://github.com/rustdesk/rustdesk "$tree"
           git -C "$tree" rev-parse HEAD > upstream-commit
-          python3 overlay/apply.py ${TEST_BUILD:+"$TEST_BUILD"} "$tree"
+          python3 overlay/apply.py "$tree"
           mv upstream-commit "$tree/.support/"
           tar -C "$tree" --exclude-vcs -czf source.tar.gz .
 
@@ -217,6 +218,12 @@ jobs:
           "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
 
       - run: python3 .support/upstream.py run flutter-build.yml "Install vcpkg dependencies"
+
+      - name: Put the server's key in
+        env:
+          SERVER_KEY: ${{ secrets.SERVER_KEY }}
+        run: python3 .support/set_key.py
+
       - run: python3 .support/upstream.py run flutter-build.yml "Build rustdesk"
 
       # Its own name, so it doesn't share %LOCALAPPDATA%\rustdesk with a RustDesk that the
@@ -233,10 +240,16 @@ jobs:
           # The settings folder is named after app-name, so it shows the embedded settings loaded.
           if (-not (Test-Path "$env:APPDATA\SmartNPV-Support")) { throw 'the embedded settings did not load' }
 
+      # Anyone can download a public repository's artifacts, and from here on they hold the key.
+      - name: Encrypt the files
+        env:
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: 7z a -bd -mhe=on "-p$env:PASSWORD" files.7z .\rustdesk\*
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: files
-          path: rustdesk
+          path: files.7z
           if-no-files-found: error
 
   sign-files:
@@ -247,6 +260,7 @@ jobs:
       id-token: write
     with:
       artifact: files
+    secrets: inherit
 
   # One self-extracting .exe out of the signed files.
   pack:
@@ -267,7 +281,11 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: files-signed
-          path: rustdesk
+
+      - name: Decrypt the files
+        env:
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: 7z x -bd "-p$env:PASSWORD" -orustdesk files.7z
 
       - env:
           RUST: ${{ steps.versions.outputs.SCITER_RUST_VERSION }}
@@ -281,13 +299,17 @@ jobs:
           cd libs/portable
           pip3 install -r requirements.txt
           python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/smartnpv-support.exe
-          mkdir -p ../../out
-          mv ../../target/release/rustdesk-portable-packer.exe ../../out/SmartNPV-Support.exe
+          mv ../../target/release/rustdesk-portable-packer.exe ../../SmartNPV-Support.exe
+
+      - name: Encrypt the client
+        env:
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: 7z a -bd -mhe=on "-p$env:PASSWORD" client.7z SmartNPV-Support.exe
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: client
-          path: out
+          path: client.7z
           if-no-files-found: error
 
   sign-client:
@@ -298,13 +320,18 @@ jobs:
       id-token: write
     with:
       artifact: client
+    secrets: inherit
 
+  # The client goes to S3, and only its source to a GitHub release. The release comes last:
+  # it is what marks the version as done (overlay/plan.py).
   publish:
     needs: [plan, sign-client]
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-24.04
+    environment: publish
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -314,16 +341,26 @@ jobs:
         with:
           name: source
 
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.PUBLISH_ROLE_ARN }}
+          aws-region: eu-west-1
+
       - env:
           GH_TOKEN: ${{ github.token }}
+          PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          BUCKET: ${{ vars.PUBLISH_BUCKET }}
           TAG: ${{ needs.plan.outputs.tag }}
           VERSION: ${{ needs.plan.outputs.upstream }}
         run: |
+          7z x -bd "-p$PASSWORD" client.7z
+          aws s3 cp SmartNPV-Support.exe "s3://$BUCKET/SmartNPV-Support.exe" \
+            --content-type application/vnd.microsoft.portable-executable --metadata "version=$TAG" --no-progress
           mv source.tar.gz "SmartNPV-Support-$TAG-source.tar.gz"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "SmartNPV Support, RustDesk $VERSION" \
-            --notes "RustDesk [$VERSION](https://github.com/rustdesk/rustdesk/releases/tag/$VERSION) with the changes in overlay/. The full source this was built from is attached (AGPL-3.0)." \
-            SmartNPV-Support.exe "SmartNPV-Support-$TAG-source.tar.gz"
+            --notes "The source of the client that customers get (AGPL-3.0): RustDesk [$VERSION](https://github.com/rustdesk/rustdesk/releases/tag/$VERSION) with the changes in overlay/. Only our server's key is left out." \
+            "SmartNPV-Support-$TAG-source.tar.gz"
 
   # Nobody watches a nightly run. One open issue, so a broken week isn't seven of them.
   report:

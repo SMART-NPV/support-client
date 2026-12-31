@@ -2,7 +2,7 @@
 """Decide which RustDesk version to build, and whether the result may be released.
 
 Prints key=value lines for $GITHUB_OUTPUT. Reads GH_TOKEN, REQUESTED (a version, or empty
-for the newest settled one), EVENT and SIGNING (empty when signing isn't set up).
+for the newest settled one), EVENT, SIGNING and PUBLISHING (empty until they are set up).
 """
 import json
 import os
@@ -10,7 +10,6 @@ import re
 import subprocess
 import time
 from calendar import timegm
-from pathlib import Path
 
 # RustDesk often fixes a release within days (1.5.5 came three days after 1.5.4), and a
 # bad or hijacked release is usually found in the first days. A security fix that can't
@@ -58,7 +57,7 @@ def main() -> None:
     digest = subprocess.run(["git", "hash-object", "--stdin"], input=ours, check=True, capture_output=True, text=True).stdout
     tag = f"{upstream}-{digest[:8]}"
 
-    can_release = Path("config/server.pub").exists() and bool(os.environ["SIGNING"])
+    can_release = bool(os.environ["SIGNING"] and os.environ["PUBLISHING"])
     event = os.environ["EVENT"]
     # The nightly run builds only what it can release. A push or a manual run builds anyway,
     # as a test. A pull request only checks that the changes apply: it can't sign.
