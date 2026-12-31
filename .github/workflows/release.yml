@@ -103,7 +103,7 @@ jobs:
       - id: flutter
         run: python3 .support/upstream.py matrix bridge.yml flutter-version >> "$GITHUB_OUTPUT"
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: ${{ steps.flutter.outputs.flutter-version }}
@@ -153,7 +153,7 @@ jobs:
         with:
           version: ${{ steps.versions.outputs.LLVM_VERSION }}
 
-      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: ${{ steps.versions.outputs.FLUTTER_VERSION }}
