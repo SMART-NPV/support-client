@@ -1,6 +1,6 @@
 # Signs the .exe and .dll files of an artifact that aren't signed yet, with Azure Artifact
-# Signing. The only job that can sign: it runs none of upstream's code, and holds no secret
-# (GitHub's OIDC token, for the `signing` environment). Without the SIGNING_* variables the
+# Signing. The only job that can sign: it runs none of upstream's code, and holds no
+# signing secret (GitHub's OIDC token, for the `signing` environment). Without the SIGNING_* variables the
 # files pass through unsigned, and release.yml doesn't publish them.
 name: Sign
 
@@ -9,6 +9,9 @@ on:
     inputs:
       artifact:
         type: string
+        required: true
+    secrets:
+      ARTIFACT_PASSWORD:
         required: true
 
 jobs:

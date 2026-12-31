@@ -2,7 +2,8 @@
 """Decide which RustDesk version to build, and whether the result may be released.
 
 Prints key=value lines for $GITHUB_OUTPUT. Reads GH_TOKEN, REQUESTED (a version, or empty
-for the newest settled one), EVENT, SIGNING and PUBLISHING (empty until they are set up).
+for the newest settled one), EVENT, and the settings that a release needs:
+SIGNING, PUBLISH_ROLE and PUBLISH_BUCKET (empty until they are set up).
 """
 import json
 import os
@@ -41,7 +42,7 @@ def newest(releases: list, min_age_days: int) -> str:
 
 def main() -> None:
     releases = json.loads(gh("api", "repos/rustdesk/rustdesk/releases?per_page=50"))
-    released = [r["tag_name"] for r in json.loads(gh("api", "repos/{owner}/{repo}/releases?per_page=100"))]
+    released = [r["tag_name"] for r in json.loads(gh("api", "repos/{owner}/{repo}/releases?per_page=100")) if not r["draft"]]
     # Never older than what customers already get: a version released by hand, before its 7
     # days, stays.
     current = [tag.split("-")[0] for tag in released]
@@ -57,7 +58,7 @@ def main() -> None:
     digest = subprocess.run(["git", "hash-object", "--stdin"], input=ours, check=True, capture_output=True, text=True).stdout
     tag = f"{upstream}-{digest[:8]}"
 
-    can_release = bool(os.environ["SIGNING"] and os.environ["PUBLISHING"])
+    can_release = all(os.environ[name] for name in ("SIGNING", "PUBLISH_ROLE", "PUBLISH_BUCKET"))
     event = os.environ["EVENT"]
     # The nightly run builds only what it can release. A push or a manual run builds anyway,
     # as a test. A pull request only checks that the changes apply: it can't sign.

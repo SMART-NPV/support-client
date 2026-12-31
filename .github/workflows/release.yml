@@ -43,7 +43,8 @@ jobs:
           REQUESTED: ${{ inputs.version }}
           EVENT: ${{ github.event_name }}
           SIGNING: ${{ vars.SIGNING_ACCOUNT }}
-          PUBLISHING: ${{ vars.PUBLISH_ROLE_ARN }}
+          PUBLISH_ROLE: ${{ vars.PUBLISH_ROLE_ARN }}
+          PUBLISH_BUCKET: ${{ vars.PUBLISH_BUCKET }}
         run: python3 overlay/plan.py | tee -a "$GITHUB_OUTPUT"
 
   # A day after RustDesk's release, not a week: time to fix a change that no longer applies.
@@ -260,7 +261,8 @@ jobs:
       id-token: write
     with:
       artifact: files
-    secrets: inherit
+    secrets:
+      ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
 
   # One self-extracting .exe out of the signed files.
   pack:
@@ -320,10 +322,12 @@ jobs:
       id-token: write
     with:
       artifact: client
-    secrets: inherit
+    secrets:
+      ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
 
-  # The client goes to S3, and only its source to a GitHub release. The release comes last:
-  # it is what marks the version as done (overlay/plan.py).
+  # The client goes to S3, and only its source to a GitHub release. The release is a draft
+  # until the client is up: publishing it marks the version as done (overlay/plan.py), and
+  # customers never get a client whose source isn't there. Safe to run again.
   publish:
     needs: [plan, sign-client]
     if: needs.plan.outputs.release == 'true'
@@ -354,13 +358,15 @@ jobs:
           VERSION: ${{ needs.plan.outputs.upstream }}
         run: |
           7z x -bd "-p$PASSWORD" client.7z
+          mv source.tar.gz "SmartNPV-Support-$TAG-source.tar.gz"
+          export GH_REPO="$GITHUB_REPOSITORY"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+            --title "SmartNPV Support, RustDesk $VERSION" \
+            --notes "The source of the client that customers get (AGPL-3.0): RustDesk [$VERSION](https://github.com/rustdesk/rustdesk/releases/tag/$VERSION) with the changes in overlay/. Only our server's key is left out."
+          gh release upload "$TAG" --clobber "SmartNPV-Support-$TAG-source.tar.gz"
           aws s3 cp SmartNPV-Support.exe "s3://$BUCKET/SmartNPV-Support.exe" \
             --content-type application/vnd.microsoft.portable-executable --metadata "version=$TAG" --no-progress
-          mv source.tar.gz "SmartNPV-Support-$TAG-source.tar.gz"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title "SmartNPV Support, RustDesk $VERSION" \
-            --notes "The source of the client that customers get (AGPL-3.0): RustDesk [$VERSION](https://github.com/rustdesk/rustdesk/releases/tag/$VERSION) with the changes in overlay/. Only our server's key is left out." \
-            "SmartNPV-Support-$TAG-source.tar.gz"
+          gh release edit "$TAG" --draft=false --latest
 
   # Nobody watches a nightly run. One open issue, so a broken week isn't seven of them.
   report:
