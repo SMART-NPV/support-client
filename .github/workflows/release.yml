@@ -1,0 +1,303 @@
+# Builds the support client from the newest settled RustDesk release and publishes it.
+# Nothing is committed on an update: the version comes from RustDesk's releases, and our
+# changes are applied to it here (overlay/apply.py).
+name: Release
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "RustDesk version, e.g. 1.5.5. Empty: the newest one out for 7 days"
+        default: ""
+  push:
+    branches: [main]
+    paths: [overlay/**, config/**, branding/**, .github/workflows/**]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      upstream: ${{ steps.plan.outputs.upstream }}
+      tag: ${{ steps.plan.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.version }}
+          EVENT: ${{ github.event_name }}
+          SIGNING: ${{ vars.SIGNING_ACCOUNT }}
+        run: python3 overlay/plan.py | tee -a "$GITHUB_OUTPUT"
+
+      # A day after RustDesk's release, not a week: time to fix a change that no longer applies.
+      - name: Check that our changes apply to the newest version too
+        env:
+          VERSION: ${{ steps.plan.outputs.newest }}
+        run: |
+          git clone -q --depth 1 --branch "$VERSION" https://github.com/rustdesk/rustdesk "$RUNNER_TEMP/newest"
+          python3 overlay/apply.py --test-build "$RUNNER_TEMP/newest"
+
+  # One source archive that every later job builds from, and that the release carries.
+  source:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - env:
+          VERSION: ${{ needs.plan.outputs.upstream }}
+          TEST_BUILD: ${{ needs.plan.outputs.release != 'true' && '--test-build' || '' }}
+        run: |
+          tree="$RUNNER_TEMP/support-client"
+          git clone -q --depth 1 --branch "$VERSION" --recurse-submodules --shallow-submodules https://github.com/rustdesk/rustdesk "$tree"
+          git -C "$tree" rev-parse HEAD > upstream-commit
+          python3 overlay/apply.py ${TEST_BUILD:+"$TEST_BUILD"} "$tree"
+          mv upstream-commit "$tree/.support/"
+          tar -C "$tree" --exclude-vcs -czf source.tar.gz .
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: source
+          path: source.tar.gz
+
+  bridge:
+    needs: source
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: source
+
+      - run: |
+          tar -xzf source.tar.gz
+          pip3 install -q pyyaml==6.0.3
+
+      - id: versions
+        run: python3 .support/upstream.py env bridge.yml RUST_VERSION >> "$GITHUB_OUTPUT"
+
+      - run: python3 .support/upstream.py run bridge.yml "Install prerequisites"
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ steps.versions.outputs.RUST_VERSION }}
+          components: rustfmt
+
+      - id: flutter
+        run: python3 .support/upstream.py matrix bridge.yml flutter-version >> "$GITHUB_OUTPUT"
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ steps.flutter.outputs.flutter-version }}
+
+      - run: python3 .support/upstream.py run bridge.yml "Install flutter rust bridge deps"
+      - run: python3 .support/upstream.py run bridge.yml "Run flutter rust bridge"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge
+          path: |
+            src/bridge_generated.rs
+            src/bridge_generated.io.rs
+            flutter/lib/generated_bridge.dart
+            flutter/lib/generated_bridge.freezed.dart
+          if-no-files-found: error
+
+  build:
+    needs: [plan, bridge]
+    runs-on: windows-2022
+    env:
+      VCPKG_BINARY_SOURCES: clear
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: source
+
+      - run: |
+          tar -xzf source.tar.gz
+          Remove-Item source.tar.gz
+          pip3 install -q pyyaml==6.0.3
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge
+
+      - id: versions
+        shell: bash
+        run: python3 .support/upstream.py env flutter-build.yml LLVM_VERSION FLUTTER_VERSION SCITER_RUST_VERSION VCPKG_COMMIT_ID | tr -d '\r' | tee -a "$GITHUB_OUTPUT"
+
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ steps.versions.outputs.LLVM_VERSION }}
+
+      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: stable
+          flutter-version: ${{ steps.versions.outputs.FLUTTER_VERSION }}
+          architecture: x64
+
+      - run: python3 .support/upstream.py run flutter-build.yml "Replace engine with rustdesk custom flutter engine"
+      - run: python3 .support/upstream.py run flutter-build.yml "Patch flutter"
+      - run: python3 .support/upstream.py run flutter-build.yml "Get Flutter packages (lockfile enforced)"
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ steps.versions.outputs.SCITER_RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ steps.versions.outputs.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - run: python3 .support/upstream.py run flutter-build.yml "Install vcpkg dependencies"
+      - run: python3 .support/upstream.py run flutter-build.yml "Build rustdesk"
+
+      # Its own name, so it doesn't share %LOCALAPPDATA%\rustdesk with a RustDesk that the
+      # customer already has (libs/portable extracts to a folder named after the .exe).
+      - run: Rename-Item rustdesk\rustdesk.exe smartnpv-support.exe
+
+      - name: Check that the client carries our settings
+        env:
+          VERSION: ${{ needs.plan.outputs.upstream }}
+        run: |
+          $version = (& .\rustdesk\smartnpv-support.exe --version | Out-String).Trim()
+          if ($version -ne $env:VERSION) { throw "reports version '$version', expected $env:VERSION" }
+          & .\rustdesk\smartnpv-support.exe --get-id | Out-String
+          # The settings folder is named after app-name, so it shows the embedded settings loaded.
+          if (-not (Test-Path "$env:APPDATA\SmartNPV-Support")) { throw 'the embedded settings did not load' }
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: files
+          path: rustdesk
+          if-no-files-found: error
+
+  sign-files:
+    needs: build
+    uses: ./.github/workflows/sign.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      artifact: files
+
+  # One self-extracting .exe out of the signed files.
+  pack:
+    needs: sign-files
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: source
+
+      - id: versions
+        shell: bash
+        run: |
+          tar -xzf source.tar.gz
+          pip3 install -q pyyaml==6.0.3
+          python3 .support/upstream.py env flutter-build.yml SCITER_RUST_VERSION | tr -d '\r' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: files-signed
+          path: rustdesk
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ steps.versions.outputs.SCITER_RUST_VERSION }}
+
+      - shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          cd libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/smartnpv-support.exe
+          mkdir -p ../../out
+          mv ../../target/release/rustdesk-portable-packer.exe ../../out/SmartNPV-Support.exe
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: client
+          path: out
+          if-no-files-found: error
+
+  sign-client:
+    needs: pack
+    uses: ./.github/workflows/sign.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      artifact: client
+
+  publish:
+    needs: [plan, sign-client]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: client-signed
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: source
+
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.upstream }}
+        run: |
+          mv source.tar.gz "SmartNPV-Support-$TAG-source.tar.gz"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "SmartNPV Support, RustDesk $VERSION" \
+            --notes "RustDesk [$VERSION](https://github.com/rustdesk/rustdesk/releases/tag/$VERSION) with the changes in overlay/. The full source this was built from is attached (AGPL-3.0)." \
+            SmartNPV-Support.exe "SmartNPV-Support-$TAG-source.tar.gz"
+
+  # Nobody watches a nightly run. One open issue, so a broken week isn't seven of them.
+  report:
+    needs: [plan, source, bridge, build, sign-files, pack, sign-client, publish]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          open=$(gh issue list --state open --search "in:title \"Automatic update failed\"" --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "Failed again: $RUN"
+          else
+            gh issue create --title "Automatic update failed" --body "Customers keep getting the last release until this is fixed: $RUN"
+          fi

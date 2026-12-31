@@ -1,0 +1,68 @@
+# Signs the .exe and .dll files of an artifact that aren't signed yet, with Azure Artifact
+# Signing. The only job that can sign: it runs none of upstream's code, and holds no secret
+# (GitHub's OIDC token, for the `signing` environment). Without the SIGNING_* variables the
+# files pass through unsigned, and release.yml doesn't publish them.
+name: Sign
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+
+jobs:
+  sign:
+    runs-on: windows-2022
+    environment: signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.artifact }}
+          path: files
+
+      - name: List the unsigned files
+        shell: pwsh
+        run: |
+          Get-ChildItem files -Recurse -File -Include *.exe, *.dll |
+            Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -eq 'NotSigned' } |
+            ForEach-Object { Resolve-Path -LiteralPath $_.FullName -Relative } |
+            Tee-Object -FilePath catalog.txt
+
+      - uses: Azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
+        if: vars.SIGNING_ACCOUNT != ''
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        if: vars.SIGNING_ACCOUNT != ''
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files-catalog: ${{ github.workspace }}\catalog.txt
+          file-digest: SHA256
+          # The certificates live three days; the timestamp keeps a signature valid after that.
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Check the signatures
+        if: vars.SIGNING_ACCOUNT != ''
+        shell: pwsh
+        run: |
+          Get-Content catalog.txt | ForEach-Object {
+            $signature = Get-AuthenticodeSignature -LiteralPath $_
+            if ($signature.Status -ne 'Valid') { throw "$_ : $($signature.Status)" }
+            if (-not $signature.TimeStamperCertificate) { throw "$_ has no timestamp" }
+          }
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.artifact }}-signed
+          path: files
+          if-no-files-found: error
